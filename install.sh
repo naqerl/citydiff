@@ -284,6 +284,18 @@ write_subskills() {
   done
 }
 
+# agents_md_target — the instructions file the pointer is written to: the one
+# named by AGENTS_MD, else the first of the well-known files that exists, else
+# the ~/.agents one. Defined before uninstall, which removes the pointer from
+# the same file.
+agents_md_target() {
+  if [ -n "$AGENTS_MD" ]; then printf '%s' "$AGENTS_MD"; return 0; fi
+  for f in "$HOME/AGENTS.md" "$HOME/.agents/AGENTS.md" "$HOME/.config/agent/AGENTS.md"; do
+    [ -f "$f" ] && { printf '%s' "$f"; return 0; }
+  done
+  printf '%s/.agents/AGENTS.md' "$HOME"
+}
+
 # --------------------------------------------------------------- uninstall ---
 
 uninstall() {
@@ -296,17 +308,28 @@ uninstall() {
       say "  note: $f may still export PATH containing $BIN_DIR — edit by hand if wanted"
     fi
   done
-  drop_pointer
+  drop_pointer "$(agents_md_target)"
   say "done"
 }
 
+# drop_pointer [file] — remove every citydiff block from the file, so a re-run
+# replaces the pointer instead of appending a second copy. The file is the one
+# add_pointer was given; without an argument it is the one named by AGENTS_MD.
+# Blocks are dropped by marker, not by content, so an old block that points at
+# a previous binary name (betterdiff) goes too.
 drop_pointer() {
-  [ -n "$AGENTS_MD" ] && [ -f "$AGENTS_MD" ] || return 0
-  tmp="$AGENTS_MD.citydiff.$$"
-  awk '/^<!-- citydiff:begin -->$/ {skip=1} !skip {print} /^<!-- citydiff:end -->$/ {skip=0}' \
-    "$AGENTS_MD" > "$tmp" || return 0
-  # drop the blank line the block left behind, then replace atomically
-  cat "$tmp" > "$AGENTS_MD" && rm -f "$tmp"
+  f="${1:-$AGENTS_MD}"
+  [ -n "$f" ] && [ -f "$f" ] || return 0
+  tmp="$f.citydiff.$$"
+  awk '/^<!-- citydiff:begin -->$/ {skip=1; next}
+       /^<!-- citydiff:end -->$/ {skip=0; next}
+       !skip' "$f" > "$tmp" || return 0
+  # The block is written after a blank separator line, which would otherwise be
+  # left behind and add up on every run: normalise the tail, then replace
+  # atomically.
+  content="$(cat "$tmp")"
+  if [ -n "$content" ]; then printf '%s\n' "$content" > "$tmp"; else : > "$tmp"; fi
+  cat "$tmp" > "$f" && rm -f "$tmp"
 }
 
 if [ -n "$UNINSTALL" ]; then uninstall; exit 0; fi
@@ -434,22 +457,17 @@ else
   say "  $BIN_DIR already on PATH"
 fi
 
-agents_md_target() {
-  if [ -n "$AGENTS_MD" ]; then printf '%s' "$AGENTS_MD"; return 0; fi
-  for f in "$HOME/AGENTS.md" "$HOME/.agents/AGENTS.md" "$HOME/.config/agent/AGENTS.md"; do
-    [ -f "$f" ] && { printf '%s' "$f"; return 0; }
-  done
-  printf '%s/.agents/AGENTS.md' "$HOME"
-}
-
 add_pointer() {
   f="$1"
   mkdir -p "$(dirname "$f")"
   [ -f "$f" ] || : > "$f"
-  drop_pointer
+  # Replace any block already there, so running install.sh twice leaves exactly
+  # one pointer rather than one more each time.
+  drop_pointer "$f"
+  [ -s "$f" ] && printf '\n' >> "$f"
   {
-    printf '\n<!-- citydiff:begin -->\n'
-    printf '## Skill: %s (citydiff)\n\n' "$SKILL_NAME"
+    printf '<!-- citydiff:begin -->\n'
+    printf '## Skill: %s\n\n' "$SKILL_NAME"
     printf 'The 3D Go code diff binary (`%s`) is installed at `%s`; its skill lives in\n' "$BIN_NAME" "$BIN_DIR"
     printf '`%s/%s/SKILL.md`. Read that skill before using it: it carries the source of truth\n' "$SKILLS_DIR" "$SKILL_NAME"
     printf '(https://github.com/%s), how the app works, and how to launch it for a project\n' "$REPO"
